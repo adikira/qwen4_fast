@@ -27,6 +27,14 @@
 #include <fstream>
 #include <sstream>
 
+#ifdef _MSC_VER
+// MSVC does not expose POSIX fseeko/ftello/off_t; map them to the 64-bit
+// Windows CRT equivalents so the same source compiles on Windows.
+#   define fseeko _fseeki64
+#   define ftello _ftelli64
+#   define off_t __int64
+#endif
+
 #include "model_format_iq.hpp"
 #include "kernels_iq_sm86.cuh"
 
