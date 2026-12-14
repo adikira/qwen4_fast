@@ -270,6 +270,27 @@ If you already have a favorite desktop or web chat app, you can point it at the 
 
 > **Tip:** Unload or stop the app's own local model first so two engines aren't competing for VRAM. Step-by-step setup, Docker networking, and fixes: **[`docs/THIRD_PARTY_UIS.md`](docs/THIRD_PARTY_UIS.md)**.
 
+### Thinking budget (optional, off by default)
+
+At low reasoning effort the model sometimes plans inside its thinking block until `max_tokens` runs out, and the reply ends with `finish_reason: "length"`, reasoning only, no answer and no tool call. A thinking budget stops that: after N thinking tokens the server closes the thinking block itself and lets the model answer from what it has thought so far.
+
+| Where | How |
+|---|---|
+| Server default | `tools/serve.py --thinking-budget N` (default `0` = off: replies are exactly as before, unless the request asks for a budget) |
+| OpenAI chat / responses request | first present of `thinking_budget`, `thinking_token_budget`, `reasoning.max_tokens`, `chat_template_kwargs.thinking_budget` |
+| Anthropic messages request | `thinking.budget_tokens` |
+| Closing sentence | `--thinking-budget-note "..."` (default `I have thought enough; I will act now.`; `''` = none) |
+
+A request value overrides the server default, also when the default is off; a value that is not a positive integer (`0`, `"4096"`) means no budget for that request. Thinking switched off (`reasoning_effort: "none"`) is not affected.
+
+**What a client sees:** one reply. Reasoning up to the budget (ending with the closing sentence), then content and tool calls as usual; when streaming, reasoning deltas followed by content deltas in the same stream. `usage` counts the prompt once and every output token once (the close included). `finish_reason` is the one the answer ended with. The server log adds a line with `think_budget_hit=1` and the size of both parts.
+
+**How it works:** the engine is asked for at most N tokens first. If that ends inside the thinking block, a second generation runs over `prompt + thinking so far + closing sentence + </think>`, which is how the chat template itself renders a finished thinking block. It gets the rest of `max_tokens` and the non-thinking default temperature unless the request set one. Only one close is forced per reply: if the model opens a new thinking block afterwards, `max_tokens` ends it. Thinking never takes the whole reply either: 2,048 tokens of `max_tokens` (or of what is left of the context window, whichever is smaller) are kept for the answer, or half when less than 4,096 remain.
+
+**Cost:** the second generation reads the whole prompt again, so each forced close costs one extra read of the prompt (a full prefill of the conversation, at the `prefill=` rate in the log), plus the thinking so far. A reply whose thinking ends by itself but which is longer than N tokens in total is continued the same way, without a close, and pays the same extra read. With a prefix cache in the engine (none in this tree yet; one is proposed in pull request #8) the second generation resumes from the cached prompt and re-reads only its last chunk and the thinking.
+
+Tests (no GPU needed): `python3 tools/test_thinking_budget.py`.
+
 ---
 
 ## Hardware
@@ -284,6 +305,8 @@ All pre-packed weights (`nvfp4/`, `ud_iq4_xs/`, `iq3_xxs/`, `tokenizer-compat/`)
 | **12 GB NVIDIA** | RTX 3060, 3080 Ti, 4070, 4070 Ti, 5070 *(32 GB RAM rec.)* | `iq3_xxs/` (`qwen4_fast_iq`) | ~27 GB | `64K` INT8 / **`256K`** INT4 · 66–78% hot experts in VRAM + hybrid AVX2/PCIe |
 | **8 GB NVIDIA** | RTX 3070, 4060 *(32–64 GB RAM rec.)* | `iq3_xxs/` (`qwen4_fast_iq`) | ~27 GB | `32K` INT8 · 37.4% hot experts in VRAM + Wave 12.5 hybrid AVX2/PCIe (`154–176 tok/s` on RTX 3070) |
 | **Apple Silicon 16 GB+** | M2 Pro 16 GB → M4 Ultra (`Metal 3.1`) | `iq3_xxs/` (`qwen4_fast_metal`) | ~27 GB | `16K` INT8 (16 GB) / `64K` INT8–BF16 (24 GB+) · NVMe PLE + LRU |
+
+For Linux CUDA IQ deployments, see [PLE RAM and direct I/O options](docs/ple/README.md#choosing-the-io-mode) for external n-gram tables, memory costs and measured prefill/decode trade-offs.
 
 > **Note on 8 GB GPUs:** With Wave 12.5 hybrid CPU AVX2+FMA / PCIe cold-expert co-execution and a 32K INT8 KV cap, an **RTX 3070 8 GB** reaches **`154.4 tok/s`** (`standard-v1` short, `+20.5%` vs Strata) and **`176.4` greedy / `167.8` sample** on the 16-prompt A2A suite (`3/3 128/128 0-Diff`). Model host-RAM buffers total **`22.96 GiB`** (`0.95` embed + `10.73` PLE + `11.28` cold-expert pool), so we recommend **`32–64 GB` system RAM** (verified on a `125 GiB` RAM EPYC host; not directly tested on a 32 GB consumer desktop).
 
