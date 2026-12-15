@@ -1327,7 +1327,7 @@ struct Qwen4IQEngine {
         }
 
         // 4. Load PLE table: --ple-io ram (full zero-copy UVA pinned RAM, default)
-        //    or direct (Linux O_DIRECT: fd + bounded per-batch staging, page cache bypassed)
+        //    or direct (O_DIRECT / FILE_FLAG_NO_BUFFERING: bounded per-batch staging, page cache bypassed)
         {
             double tp = now_sec();
             PleGgufInfo pinfo;
@@ -1384,10 +1384,13 @@ struct Qwen4IQEngine {
                 }
                 ple_prefetch = prefetch_ple;
 #if defined(_WIN32)
-                printf("PLE %s table (%.2f GiB on disk) via Windows unpinned mmap: "
-                       "staging %.1f MiB/batch, 0.00 GiB pinned RAM (%.2fs)\n",
-                       ple_fmt_name(ple_fmt), pinfo.table_bytes / 1073741824.0,
+                printf("PLE %s table (%.2f GiB on disk) via direct I/O (NO_BUFFERING, alg %u B): "
+                       "staging %.1f MiB/batch, page cache bypassed, table NOT resident in RAM (%.2fs)\n",
+                       ple_fmt_name(ple_fmt), pinfo.table_bytes / 1073741824.0, ple_direct.alg,
                        ple_stage_rows * ple_row_bytes / 1048576.0, now_sec() - tp);
+                printf("PLE direct: row cache %zu rows (%.2f MiB data), prefetch %s\n",
+                       ple_cache_rows, ple_cache_rows * ple_row_bytes / 1048576.0,
+                       ple_prefetch ? "on" : "off");
 #else
                 printf("PLE %s table (%.2f GiB on disk) via direct I/O (fd %d, alg %u B): "
                        "staging %.1f MiB/batch, page cache bypassed, table NOT resident in RAM (%.2fs)\n",
@@ -1416,7 +1419,7 @@ struct Qwen4IQEngine {
                     if (mem_avail_kb && ple_bytes + (2ULL << 30) > mem_avail_kb * 1024ULL) {
                         fprintf(stderr,
                                 "ERROR: --ple-io ram needs %.2f GiB (+2 GiB headroom) for the PLE table but only "
-                                "%.2f GiB is available. Use --ple-io direct (Linux) or free memory.\n",
+                                "%.2f GiB is available. Use --ple-io direct or free memory.\n",
                                 ple_bytes / 1073741824.0, mem_avail_kb * 1024.0 / 1073741824.0);
                         std::exit(1);
                     }
